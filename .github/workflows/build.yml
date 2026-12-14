@@ -25,6 +25,11 @@ jobs:
           python-version: '3.11'
       - name: 跑测试，打包
         run: python 源码\build.py
+      - name: 用 Windows 自带的杀毒扫一遍
+        run: |
+          $defender = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe")[-1].FullName
+          & $defender -SignatureUpdate
+          & $defender -Scan -ScanType 3 -File "$PWD\打包" -DisableRemediation
       - uses: actions/upload-artifact@v7
         with:
           name: RemoteGuard
