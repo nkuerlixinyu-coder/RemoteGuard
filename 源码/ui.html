@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>RemoteGuard</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f3f5f7; --raise: #fff; --text: #18202a; --muted: #626d79; --line: #dfe4e9; --quiet: #c3cbd3;
+  --ok: #17935f; --net: #b06f0a; --bad: #cb4029; --tone: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #13171c; --raise: #1a2027; --text: #e7ebef; --muted: #8f9aa6; --line: #2a323b; --quiet: #414c57;
+          --ok: #46c48e; --net: #e3a63c; --bad: #f0765f; }
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { font: 14px/1.6 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--text); background: var(--bg);
+       overflow: hidden; user-select: none; cursor: default; -webkit-font-smoothing: antialiased; }
+button, select, input { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; border-radius: 6px; }
+[hidden] { display: none !important; }
+small, .muted { color: var(--muted); font-size: 12.5px; }
+h1 { font-size: 17px; font-weight: 600; }
+h2 { font-size: 14px; font-weight: 600; }
+
+.text { color: var(--text); border-bottom: 1px solid var(--quiet); line-height: 1.5; transition: border-color .15s; }
+.text:hover { border-color: var(--text); }
+.solid { background: var(--text); color: var(--bg); border-radius: 8px; padding: 8px 20px; font-weight: 600; transition: opacity .15s; }
+.solid:hover { opacity: .88; } .solid:active { opacity: .75; } .solid:disabled { opacity: .5; cursor: default; }
+
+.switch { position: relative; flex: none; width: 40px; height: 22px; border-radius: 11px; background: var(--quiet); transition: background .2s; }
+.switch::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--raise); transition: transform .2s; }
+.switch[aria-checked=true] { background: var(--text); }
+.switch[aria-checked=true]::after { transform: translateX(18px); background: var(--bg); }
+.switch:disabled { opacity: .5; cursor: default; }
+
+select { appearance: none; field-sizing: content; border: 0; border-bottom: 1px solid var(--quiet); border-radius: 0; padding: 0 14px 0 0; cursor: pointer; line-height: 1.5;
+         background: linear-gradient(45deg, transparent 50%, var(--muted) 50%) right 4px center / 4px 4px no-repeat, linear-gradient(-45deg, transparent 50%, var(--muted) 50%) right 0 center / 4px 4px no-repeat; }
+select:hover { border-color: var(--text); }
+option { background: var(--raise); color: var(--text); }
+
+/* ---------- 左：现在能不能连上 ---------- */
+main { display: grid; grid-template-columns: 372px 1fr; height: 100%; }
+.now { display: flex; flex-direction: column; align-items: center; padding: 20px 28px 22px; min-height: 0; }
+.now header { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+.now header h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gear { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--muted); margin-right: -6px; }
+.gear:hover { color: var(--text); background: var(--line); }
+
+.dial { --size: 260px; position: relative; width: var(--size); height: var(--size); margin: auto 0; flex: none; }
+.ring { position: absolute; inset: 0; border-radius: 50%; mask: radial-gradient(closest-side, transparent calc(100% - 12.5px), #000 calc(100% - 11.5px), #000 calc(100% - .5px), transparent); }
+.hours { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hours line { stroke: var(--quiet); stroke-width: 1; }
+.hours text { fill: var(--muted); font-size: 11px; text-anchor: middle; dominant-baseline: central; font-variant-numeric: tabular-nums; }
+.head { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; margin: -10px; border-radius: 50%; background: var(--tone); border: 4px solid var(--bg);
+        transform: rotate(var(--angle)) translateY(calc(var(--size) / -2 + 6px)); transition: background .4s; }
+.head::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit; opacity: 0; }
+.checking .head::after { animation: ping 1.1s ease-out infinite; }
+@keyframes ping { from { opacity: .6; transform: scale(1); } to { opacity: 0; transform: scale(3.4); } }
+.say { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.say b { font: 600 38px/1.2 "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--tone); transition: color .4s; font-variant-numeric: tabular-nums; }
+.say b.long { font-size: 28px; }
+.say span { color: var(--muted); font-size: 13px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+
+.line { min-height: 46px; text-align: center; text-wrap: balance; }
+.line button { margin-top: 12px; }
+.pace { display: flex; gap: 22px; margin: 14px 0 auto; color: var(--muted); font-size: 13px; }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; border-top: 1px solid var(--line); padding: 14px 0 0; list-style: none; }
+.facts li { display: flex; flex-direction: column; align-items: center; }
+.facts b { font-weight: 600; } .facts .warn b { color: var(--net); } .facts .fail b { color: var(--bad); }
+
+/* ---------- 右：断开以后怎么办 ---------- */
+.plan { display: flex; flex-direction: column; background: var(--raise); border-left: 1px solid var(--line); padding: 24px 32px 0; min-width: 0; min-height: 0; }
+.note { display: flex; gap: 14px; align-items: center; justify-content: space-between; border: 1px solid color-mix(in srgb, var(--net) 45%, transparent);
+        background: color-mix(in srgb, var(--net) 9%, transparent); border-radius: 10px; padding: 9px 14px; margin-bottom: 18px; font-size: 13px; }
+.note button { flex: none; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.steps { list-style: none; padding: 0; margin: 18px 0 0; counter-reset: step; transition: opacity .2s; }
+.asleep .steps { opacity: .55; }
+.steps li { position: relative; counter-increment: step; padding: 0 0 18px 40px; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%;
+                    border: 1.5px solid var(--quiet); font-size: 12px; font-weight: 600; color: var(--muted); transition: .3s; }
+.steps li:not(:last-child)::after { content: ""; position: absolute; left: 11.5px; top: 30px; bottom: 6px; width: 1px; background: var(--line); }
+.steps .used::before { border-color: var(--tone); color: var(--tone); }
+.steps .doing::before { border-color: var(--tone); background: var(--tone); color: var(--raise); animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--tone) 22%, transparent); } }
+.steps .off h2 { color: var(--muted); font-weight: 500; }
+.more { margin-top: 8px; font-size: 13px; color: var(--muted); display: grid; gap: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 7px; padding: 1px 6px 1px 9px; color: var(--text); font-size: 12.5px; }
+.chip button { color: var(--muted); width: 16px; line-height: 16px; border-radius: 4px; } .chip button:hover { color: var(--bad); }
+.chips input { flex: 1 1 60px; min-width: 60px; max-width: 160px; background: none; border: 0; border-bottom: 1px solid var(--quiet); font-size: 12.5px; outline: 0; } .chips input:focus { border-color: var(--text); }
+
+.log { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); margin: 0 -32px; padding: 14px 0 0 32px; }
+.log ol { list-style: none; padding: 6px 24px 26px 0; mask-image: linear-gradient(#000 calc(100% - 30px), transparent); overflow-y: auto; flex: 1; user-select: text; }
+::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background: var(--quiet); border-radius: 3px; }
+.log li { display: grid; grid-template-columns: 84px 16px 1fr; font-size: 13px; line-height: 1.5; padding: 4px 0; }
+.log i { width: 6px; height: 6px; border-radius: 50%; margin-top: 6.5px; background: var(--quiet); }
+.log time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.log li:only-child:not(:has(time:not(:empty))) { display: block; } .log time:empty, .log time:empty + i { display: none; }
+.log .info { color: var(--muted); } .log .bad i { background: var(--bad); } .log .ok i { background: var(--ok); } .log .act i { background: var(--text); }
+
+/* ---------- 登录、选电脑、设置 ---------- */
+.gate { position: fixed; inset: 0; z-index: 2; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; }
+.gate h1 { font-size: 21px; }
+.code { width: 224px; height: 224px; margin-bottom: 20px; padding: 16px; border-radius: 16px; background: #fff; display: grid; place-items: center; color: #626d79; position: relative; }
+.code svg { width: 100%; height: 100%; display: block; } .code.dim svg { opacity: .12; }
+.code b { position: absolute; color: #17935f; font-size: 16px; }
+.gate .solid { margin-top: 16px; } .gate .text { margin-top: 18px; color: var(--muted); }
+.pick { display: grid; gap: 8px; width: 320px; margin-top: 16px; max-height: 300px; overflow: auto; }
+.pick button { display: flex; justify-content: space-between; align-items: center; padding: 11px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--raise); text-align: left; }
+.pick button:hover { border-color: var(--text); }
+
+dialog { margin: auto; width: 440px; border: 1px solid var(--line); border-radius: 14px; background: var(--raise); color: var(--text); padding: 22px 26px 12px; box-shadow: 0 24px 70px rgb(0 0 0 / .28); }
+dialog::backdrop { background: rgb(10 14 18 / .45); }
+dialog .row { padding: 13px 0; border-top: 1px solid var(--line); } dialog header + .row { margin-top: 14px; }
+dialog .row > div { min-width: 0; } dialog .text { flex: none; }
+.error { color: var(--bad); font-size: 12.5px; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+</style>
+
+<main id="main">
+  <section class="now">
+    <header><h1 id="name">这台电脑</h1>
+      <button class="gear" id="gear" aria-label="设置" title="设置"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 5h6M12 5h4M2 13h3M9 13h7"/><circle cx="10" cy="5" r="2"/><circle cx="7" cy="13" r="2"/></svg></button></header>
+    <div class="dial" id="dial"><div class="ring" id="ring"></div><svg class="hours" id="hours" viewBox="0 0 260 260" aria-hidden="true"></svg><i class="head"></i>
+      <div class="say" role="status"><b id="word">…</b><span id="next"></span></div></div>
+    <div class="line"><div id="line"></div><button class="solid" id="act" hidden></button></div>
+    <div class="pace"><label>每 <select id="interval" aria-label="检查间隔"></select> 检查</label><button class="text" id="check">立即检查</button></div>
+    <ul class="facts"><li id="f-cloud"><small>UU 平台</small><b></b></li><li id="f-host"><small>UU 程序</small><b></b></li><li id="f-net"><small>网络</small><b></b></li></ul>
+  </section>
+
+  <section class="plan" id="plan">
+    <div class="note" id="note" hidden><span></span><button class="text"></button></div>
+    <div class="row"><div><h1>自动守护</h1><small id="about"></small></div><button class="switch" role="switch" id="guard" aria-label="自动守护"></button></div>
+    <ol class="steps">
+      <li data-key="fix_net"><div class="row"><div><h2>修复网络</h2><small>按原因处理：刷新 DNS、重新获取 IP、重启网卡</small></div><button class="switch" role="switch" aria-label="修复网络"></button></div></li>
+      <li data-key="fix_uu"><div class="row"><div><h2>重启 UU</h2><small>不影响正在跑的程序，有人在远程时会先等等</small></div><button class="switch" role="switch" aria-label="重启 UU"></button></div></li>
+      <li data-key="reboot"><div class="row"><div><h2>重启电脑</h2><small id="reboot-about"></small></div><button class="switch" role="switch" aria-label="重启电脑"></button></div>
+        <div class="more" id="more"><label>平台显示离线满 <select id="after" aria-label="离线多久后重启电脑"></select> 才重启</label>
+          <div class="chips" id="chips"><span>这些在忙时不重启</span></div></div></li>
+    </ol>
+    <div class="log"><h2>记录</h2><ol id="log"></ol></div>
+  </section>
+</main>
+
+<section class="gate" id="gate" hidden></section>
+
+<dialog id="settings" aria-label="设置">
+  <header class="row" style="border:0;padding:0"><h1>设置</h1><button class="text" id="close">完成</button></header>
+  <div class="row"><div><h2>TUN 防失联</h2><small>在 Clash Verge 里刚打开 TUN 就断开时，自动把它关掉</small><div class="error" id="tun-error"></div></div><button class="switch" role="switch" id="tun" aria-label="TUN 防失联"></button></div>
+  <div class="row"><div><h2>UU 登录</h2><small id="account"></small></div><button class="text" id="relogin">重新扫码</button></div>
+  <div class="row"><div><h2>运行记录</h2><small>记录和设置都存在本机</small></div><button class="text" id="folder">打开文件夹</button></div>
+  <div class="row"><small id="version"></small></div>
+</dialog>
+<datalist id="programs"></datalist>
+
+<script>
+const $ = id => document.getElementById(id), api = () => window.pywebview.api;
+const INTERVALS = [30, 60, 120, 180, 300, 600, 900, 1800], AFTER = [10, 20, 30, 60, 120];
+const pad = n => String(n).padStart(2, '0');
+const put = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+const span = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return s < 60 ? `${s} 秒` : h >= 24 ? `${Math.floor(h / 24)} 天 ${h % 24} 小时` : h ? `${h} 小时${m ? ` ${m} 分` : ''}` : `${m} 分钟`; };
+const when = (t, now) => { const d = new Date(t * 1000), n = new Date(now * 1000), hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  return days === 0 ? hm : days === 1 ? `昨天 ${hm}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`; };
+let S = null, painted = '', hurry = 0, gateShown = '';
+
+/* 把状态翻译成：颜色、中间的大字、下面一句话、需要时的按钮 */
+function read(S) {
+  const s = S.status, now = S.now;
+  if (!s) return { word: '…', line: '正在查看' };
+  if (S.guard && s.reboot_at) return { tone: 'bad', word: Math.max(0, Math.round(s.reboot_at - now)), next: '秒后重启电脑', line: '重启 UU 也没能恢复', act: ['取消重启', 'cancel'] };
+  const idle = !S.guard && { act: ['开启守护', 'on'] };
+  if (!s.kind) {
+    const last = S.last_session, who = s.session;
+    const line = who ? `${who.name}正在远程，已 ${span(who.seconds + now - s.at)}` : !S.guard ? '守护没开，断开后不会自动恢复'
+      : last ? `随时可以连接。上次远程：${last.name}，${when(last.at, now)}` : `已连续在线 ${span(now - s.since)}`;
+    return { tone: 'ok', word: '在线', line, ...idle };
+  }
+  const rest = Math.ceil(s.wait_until - now), lasted = `已经 ${span(now - s.began)}`, left = s.offline_at + S.cfg.reboot_after * 60 - now;
+  const line = !S.guard ? '守护没开，不会自动恢复' : s.kind === 'unknown' ? '查不到平台状态，先不动手' : s.kind === 'missing' ? '请先安装 UU 远程'
+    : s.kind === 'net' ? `${s.net === 'portal' ? '需要重新登录上网认证' : '等网络恢复'}，${lasted}`
+    : rest > 0 ? s.tries.uu ? '已重启 UU，等它重新上线' : S.cfg.fix_uu ? `先等 UU 自己恢复，${rest} 秒后重启它` : '正在复查'
+    : S.cfg.reboot && s.cloud === 'offline' && !s.locked && left > 0 ? `还没恢复的话，${span(left)}后重启电脑`
+    : s.tries.uu ? `重启过 UU 还没恢复，${lasted}` : lasted;
+  return { tone: s.kind === 'net' || s.kind === 'unknown' ? 'net' : 'bad', line, ...idle,
+    word: { host: 'UU 停了', offline: '离线', net: s.net === 'portal' ? '网络要登录' : '断网', unknown: '不确定', missing: '没找到 UU' }[s.kind] };
+}
+
+/* 24 小时表盘：一圈是过去一天，越早越淡，亮点是现在。鼠标指到哪一段，中间就说明那一段 */
+const RANK = { off: 1, ok: 2, net: 3, bad: 4 };
+let parts = [], aim = null;
+const during = (from, to) => parts.reduce((worst, p) => p[0] < to && p[1] >= from && RANK[p[2]] > RANK[worst[2]] ? p : worst, [0, 0, 'off']);
+function pointed(S) {
+  if (aim === null) return '';
+  const d = new Date(S.now * 1000); let t = S.now - (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) + aim;
+  if (t > S.now) t -= 86400;
+  t -= t % 300; const [a, b, v] = during(t, t + 300);
+  return v === 'ok' ? `${when(t, S.now)} 在线` : v === 'off' ? `${when(t, S.now)} 没有守护` : `${when(a, S.now)} ${v === 'net' ? '断网' : '离线'} ${span(b - a)}`;
+}
+function paint(S) {
+  const now = S.now, d = new Date(now * 1000), today = now - (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds());
+  document.documentElement.style.setProperty('--angle', `${(now - today) / 240}deg`);
+  const key = [Math.floor(now / 60), S.history.length, S.history.at(-1)?.v, S.guard].join();
+  if (key === painted) return; painted = key;
+  const end = S.guard ? now : S.ended || 0, stops = [];
+  parts = S.history.map((r, i) => [r.t, S.history[i + 1]?.t ?? end, r.v]).filter(([a, b]) => b > now - 86400 && b >= a);
+  for (let i = 0; i < 288; i++) {
+    let from = today + i * 300; if (from > now) from -= 86400;
+    const age = (now - from) / 86400, worst = during(from, from + 300)[2];
+    const color = age > .991 ? 'transparent' : worst === 'off' ? 'var(--line)' : `color-mix(in srgb, var(--${worst}) ${Math.round(worst === 'ok' ? 24 + 76 * (1 - age) ** 1.4 : 60 + 40 * (1 - age))}%, var(--line))`;
+    stops.push(`${color} ${i * 1.25}deg ${(i + 1) * 1.25}deg`);
+  }
+  $('ring').style.background = `conic-gradient(${stops.join()})`;
+}
+
+function chips(S) {
+  const box = $('chips'), key = S.cfg.keep.join('|'); if (box.dataset.key === key) return; box.dataset.key = key;
+  box.querySelectorAll('.chip, input').forEach(e => e.remove());
+  for (const name of S.cfg.keep) {
+    const chip = Object.assign(document.createElement('span'), { className: 'chip', textContent: name });
+    chip.append(Object.assign(document.createElement('button'), { textContent: '×', ariaLabel: `移除 ${name}`, onclick: () => set('keep', S.cfg.keep.filter(n => n !== name)) })); box.append(chip);
+  }
+  const add = Object.assign(document.createElement('input'), { placeholder: '添加程序', ariaLabel: '添加程序', spellcheck: false });
+  add.setAttribute('list', 'programs');
+  add.onfocus = async () => $('programs').replaceChildren(...(await api().programs()).map(n => new Option(n)));
+  add.onchange = () => { let n = add.value.trim(); if (!n) return; if (!/\.exe$/i.test(n)) n += '.exe';
+    if (!S.cfg.keep.some(k => k.toLowerCase() === n.toLowerCase())) set('keep', [...S.cfg.keep, n]); else add.value = ''; };
+  box.append(add);
+}
+
+const turn = (el, on) => el.setAttribute('aria-checked', String(!!on));
+const choose = (el, v) => { if (document.activeElement !== el) el.value = v; };
+
+function gate(S) {
+  const l = S.login, first = !S.bound, step = l.step || (first ? (S.devices.length ? 'pick' : 'wait') : '');
+  const key = step + (l.qr || '').length + S.devices.length + (l.text || ''), box = $('gate');
+  box.hidden = !step; if (key === gateShown) return; gateShown = key; if (!step) return;
+  const html = {
+    absent: '<h1>这台电脑上还没有 UU 远程</h1><p class="muted">装好并登录后，这里会自动继续</p>',
+    wait: '<h1>正在识别这台电脑</h1><p class="muted">需要能连上 UU 的服务器</p>',
+    loading: '<div class="code">正在生成二维码</div><h1>用手机上的 UU 远程扫码</h1><p class="muted">要和这台电脑上登录的是同一个账号。登录信息加密存在本机，只用来查看在不在线</p>',
+    waiting: `<div class="code">${l.qr}</div><h1>用手机上的 UU 远程扫码</h1><p class="muted">要和这台电脑上登录的是同一个账号。登录信息加密存在本机，只用来查看在不在线</p>`,
+    scanned: `<div class="code dim">${l.qr}<b>已扫码</b></div><h1>请在手机上点确认</h1><p class="muted">确认后会自动继续</p>`,
+    error: '<h1></h1><button class="solid">重新生成二维码</button>',
+    pick: '<h1>哪一台是这台电脑？</h1><p class="muted">没能自动认出来。请选当前这台，选错了会误判离线。<br>列表里没有的话，先在这台电脑的 UU 上登录同一个账号。</p><div class="pick"></div>' }[step];
+  box.innerHTML = html;
+  if (step === 'error') { box.querySelector('h1').textContent = l.text; box.querySelector('button').onclick = () => api().login(); }
+  if (step === 'pick') box.querySelector('.pick').append(...S.devices.map(d => { const b = document.createElement('button');
+    b.append(d.name, Object.assign(document.createElement('small'), { textContent: d.online ? '在线' : '离线' })); b.onclick = () => api().bind(d.id); return b; }));
+  if (step === 'pick') box.append(Object.assign(document.createElement('button'), { className: 'text', textContent: '换个账号扫码', onclick: () => api().login() }));
+  if (!first && l.step && step !== 'absent') box.append(Object.assign(document.createElement('button'), { className: 'text', textContent: '先不登录', onclick: () => api().cancel_login() }));
+}
+
+function render() {
+  const s = S.status, v = read(S), c = S.cfg, left = s && S.guard ? Math.round(s.next - S.now) : 0;
+  document.documentElement.style.setProperty('--tone', `var(--${v.tone || 'muted'})`);
+  gate(S); paint(S);
+  put($('name'), c.name || '这台电脑'); put($('word'), String(v.word)); $('word').className = String(v.word).length > 3 ? 'long' : '';
+  if (hurry && s && s.at > hurry) hurry = 0;
+  const checking = !!hurry || S.guard && left <= 0;
+  $('dial').classList.toggle('checking', checking);
+  put($('next'), pointed(S) || v.next || (checking ? '正在检查' : !S.guard ? '没有守护' : `${Math.floor(left / 60)}:${pad(left % 60)} 后检查`));
+  put($('line'), v.line || '');
+  $('act').hidden = !v.act; if (v.act) { put($('act'), S.busy ? '请稍等…' : v.act[0]); $('act').disabled = !!S.busy; $('act').onclick = () => v.act[1] === 'on' ? api().guard(true) : api().cancel(); }
+
+  const fact = (id, text, level) => { $(id).className = level || ''; put($(id).lastElementChild, text); };
+  if (s) {
+    fact('f-cloud', ...({ online: ['在线'], offline: ['离线', 'fail'], expired: ['登录失效', 'warn'], gone: ['没有这台', 'warn'], unreachable: ['查不到', 'warn'] }[s.cloud]));
+    fact('f-host', ...(s.service === 'missing' ? ['没安装', 'fail'] : s.service === 'stopped' || !s.process ? ['已停止', 'fail'] : ['运行中']));
+    fact('f-net', ...({ ok: ['正常'], portal: ['要登录', 'warn'], down: ['断开', 'fail'] }[s.net]));
+  }
+  choose($('interval'), c.interval); choose($('after'), c.reboot_after);
+
+  const note = s?.cloud === 'expired' && !S.login.step ? ['UU 登录已失效，现在靠本机连接判断，不够准。', '重新扫码', () => api().login()]
+    : s?.cloud === 'gone' ? ['账号里找不到这台电脑，可能换过账号。', '重新扫码', () => api().login()] : null;
+  $('note').hidden = !note; if (note) { put($('note').firstChild, note[0]); put($('note').lastChild, note[1]); $('note').lastChild.onclick = note[2]; }
+
+  turn($('guard'), S.busy ? S.busy === 'on' : S.guard); $('guard').disabled = !!S.busy; $('plan').classList.toggle('asleep', !S.guard);
+  put($('about'), S.busy === 'on' ? '正在开启…' : S.busy === 'off' ? '正在关闭…' : S.guard ? '开机就运行，不用登录 Windows。关掉这个窗口也会继续。' : '开启后，断开时会按下面的顺序自动恢复');
+  for (const li of document.querySelectorAll('.steps li')) {
+    const k = li.dataset.key, on = c[k], live = S.guard && s?.kind && on;
+    turn(li.querySelector('.switch'), on); li.classList.toggle('off', !on);
+    const used = live && { fix_net: s.tries.net, fix_uu: s.tries.uu }[k] > 0;
+    const doing = live && (k === 'reboot' ? s.reboot_at > 0 : used && !s.reboot_at && s.wait_until > S.now && (k === 'fix_net') === (s.kind === 'net'));
+    li.classList.toggle('used', !!used && !doing); li.classList.toggle('doing', !!doing);
+  }
+  put($('reboot-about'), c.reboot ? '最后的办法，会中断没保存的工作' : '已关闭。前两步都没用时，也不会重启电脑'); $('more').hidden = !c.reboot; chips(S);
+
+  const rows = S.events.map(e => `${e.t}|${e.k}|${e.m}`).join('\n');
+  if ($('log').dataset.key !== rows) { $('log').dataset.key = rows;
+    $('log').replaceChildren(...(S.events.length ? S.events : [{ k: 'info', m: '还没有记录' }]).map(e => { const li = document.createElement('li'); li.className = e.k;
+      li.append(Object.assign(document.createElement('time'), { textContent: e.t ? when(e.t, S.now) : '' }), document.createElement('i'), Object.assign(document.createElement('span'), { textContent: e.m })); return li; })); }
+  turn($('tun'), c.tun); put($('account'), !s ? '' : s.cloud === 'expired' ? '已失效，需要重新扫码' : '有效，加密保存在本机'); put($('version'), `RemoteGuard ${S.version}`);
+}
+
+async function refresh() { try { S = await api().state(); render(); } catch (e) { console.error(e); } }
+async function set(key, value) { const problem = await api().set(key, value); await refresh(); return problem; }
+
+$('interval').append(...INTERVALS.map(n => new Option(n < 60 ? `${n} 秒` : `${n / 60} 分钟`, n)));
+$('after').append(...AFTER.map(n => new Option(n < 60 ? `${n} 分钟` : `${n / 60} 小时`, n)));
+$('hours').innerHTML = [...Array(24).keys()].map(h => { const a = h * Math.PI / 12, x = r => 130 + r * Math.sin(a), y = r => 130 - r * Math.cos(a);
+  return h % 6 ? `<line x1="${x(110)}" y1="${y(110)}" x2="${x(106)}" y2="${y(106)}"/>` : `<text x="${x(103)}" y="${y(103)}">${h}</text>`; }).join('');
+$('dial').onpointermove = e => {
+  const b = $('dial').getBoundingClientRect(), x = e.clientX - b.left - b.width / 2, y = e.clientY - b.top - b.height / 2, r = Math.hypot(x, y) / b.width;
+  const next = r > .43 && r < .53 ? (Math.atan2(x, -y) / Math.PI * 180 + 360) % 360 * 240 : null;
+  if (next !== aim) { aim = next; if (S) render(); }
+};
+$('dial').onpointerleave = () => { aim = null; if (S) render(); };
+$('interval').onchange = e => { set('interval', +e.target.value); e.target.blur(); };
+$('after').onchange = e => { set('reboot_after', +e.target.value); e.target.blur(); };
+$('check').onclick = () => { hurry = S?.now || 1; $('dial').classList.add('checking'); api().check(); };
+$('guard').onclick = async () => { await api().guard(!S.guard); refresh(); };
+document.querySelectorAll('.steps .switch').forEach(b => b.onclick = () => { const k = b.closest('li').dataset.key; set(k, !S.cfg[k]); });
+$('gear').onclick = () => { put($('tun-error'), ''); $('settings').showModal(); };
+$('close').onclick = () => $('settings').close();
+$('settings').onclick = e => { if (e.target === $('settings')) $('settings').close(); };
+$('tun').onclick = async () => put($('tun-error'), await set('tun', !S.cfg.tun));
+$('relogin').onclick = () => { $('settings').close(); api().login(); };
+$('folder').onclick = () => api().open_folder();
+matchMedia('(prefers-color-scheme: dark)').onchange = e => api().theme(e.matches);
+const start = () => { refresh(); setInterval(refresh, 1000); };
+window.pywebview?.api ? start() : addEventListener('pywebviewready', start);
+</script>
+</html>
