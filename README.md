@@ -7,6 +7,8 @@
   <img src="docs/online-light.png" width="760" alt="主界面：左边是过去 24 小时的表盘，右边是三步恢复和运行记录">
 </picture></p>
 
+截图里的名字和记录是演示数据。
+
 适合放在家里、宿舍或实验室，需要随时从外面连回去的电脑。
 
 > 这是个人项目，不是 UU 远程的官方程序，和网易没有关系。它用到了 UU 没有公开的接口，UU 更新后可能查不到在线状态，这时会改看本机的连接来判断。
@@ -67,3 +69,7 @@ python 源码\build.py
 ## 许可
 
 [GPL-3.0](LICENSE)。UU 的接口和签名规则移植自 [VallierDev/uu-remote-linux](https://github.com/VallierDev/uu-remote-linux)，感谢作者。用到的其他开源组件，许可原文在程序的 `_internal\第三方许可.txt` 里。
+
+## 友情链接
+
+- [LINUX DO](https://linux.do)
