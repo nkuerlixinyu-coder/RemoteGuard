@@ -49,12 +49,12 @@ jobs:
       - name: 安装、开守护、开窗口、覆盖安装、卸载
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          源码\test_install.ps1 -Shot "$env:RUNNER_TEMP\window.png"
+          源码\test_install.ps1 -Shot "$env:RUNNER_TEMP\window-${{ matrix.os }}.png"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: window-${{ matrix.os }}
-          path: ${{ runner.temp }}\window.png
+          path: ${{ runner.temp }}\window-${{ matrix.os }}.png
+          archive: false        # 不压缩，在网页上点开就能看
 
   release:
     name: 发布
