@@ -14,6 +14,7 @@ function Run($file, $arguments) { $p = Start-Process $file $arguments -PassThru;
 function Status { try { Get-Content "$data\status.json" -Raw -Encoding utf8 | ConvertFrom-Json } catch { $null } }
 function Guard { $s = Status; if ($s) { Get-CimInstance Win32_Process -Filter "ProcessId=$($s.pid)" } }
 function Access($path) { (Get-Acl $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) }
+function Loose($path) { Access $path | Where-Object { $_.IdentityReference.Value -in 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0' -and $_.FileSystemRights -match 'Write|Modify|Full' } }
 function Task { Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue }
 
 if ((Test-Path $folder) -or (Test-Path $data) -or (Task)) { throw "上次测试的东西还在，先运行：`"$folder\卸载.exe`" /S /data /name=$name" }
@@ -21,7 +22,7 @@ if ((Test-Path $folder) -or (Test-Path $data) -or (Task)) { throw "上次测试�
 Check '安装' ((Run $setup "/S /name=$name") -eq 0)
 Check '登记的版本' ((Get-ItemProperty $key).DisplayVersion -eq $version)
 Check '开始菜单' ((New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -eq $exe)
-Check '普通用户不能改程序文件' (!(Access $folder | Where-Object { $_.IdentityReference.Value -in 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0' -and $_.FileSystemRights -match 'Write|Modify|Full' }))
+Check '普通用户不能改程序文件' (!(Loose $folder))
 
 Check '开启守护' ((Run $exe "--resume --name $name") -eq 0)
 Set-Content "$data\config.json" '{"fix_net": false, "fix_uu": false, "reboot": false, "interval": 30}' -Encoding ascii
@@ -53,4 +54,12 @@ $last = (Status).pid
 Check '卸载' ((Run "$folder\卸载.exe" "/S /data /name=$name") -eq 0)
 Check '程序、数据、任务、登记、快捷方式都没了' (Wait { !(Test-Path $folder) -and !(Test-Path $data) -and !(Test-Path $key) -and !(Test-Path $link) -and !(Task) } 90)
 Check '守护已经退出' (!(Get-Process -Id $last -ErrorAction SilentlyContinue))
+
+$folder = "$env:SystemDrive\$name 2"; $null = New-Item -ItemType Directory $folder; Set-Content "$folder\RemoteGuard.exe" '别人放的'
+icacls.exe $folder /grant '*S-1-5-32-545:(OI)(CI)F' /q | Out-Null
+Check '有个文件夹普通用户能改' (Loose $folder)
+Check '装到这个文件夹里' ((Run $setup "/S /name=$name `"/D=$folder`"") -eq 0)
+Check '装完普通用户就不能改了' (!(Loose $folder) -and !(Loose "$folder\RemoteGuard-daemon.exe") -and !(Loose "$folder\_internal"))
+Check '再卸载' ((Run "$folder\卸载.exe" "/S /data /name=$name") -eq 0)
+Check '也都没了' (Wait { !(Test-Path $folder) -and !(Test-Path $key) } 90)
 '全部通过'

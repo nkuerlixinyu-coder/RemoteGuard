@@ -5,7 +5,7 @@
   command       界面写、守护取走      events.jsonl   运行记录      history.jsonl  24 小时表盘用
 写文件失败只返回 False，绝不抛异常：磁盘满了，监控也不能停。
 """
-import base64, ctypes, json, os, stat, subprocess, sys, time
+import base64, ctypes, json, os, stat, sys, time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -24,8 +24,14 @@ DEFAULTS = {
 }
 
 
+class _Security(ctypes.Structure):
+    _fields_ = [('size', wintypes.DWORD), ('descriptor', ctypes.c_void_p), ('inherit', wintypes.BOOL)]
+
+
 def _ours(path):
-    """这个文件夹是不是归管理员或系统所有"""
+    """这个文件夹是不是归管理员或系统所有。指到别处去的不算"""
+    if path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
     advapi, owner, info = ctypes.windll.advapi32, ctypes.c_void_p(), ctypes.c_void_p()
     if advapi.GetNamedSecurityInfoW(str(path), 1, 1, ctypes.byref(owner), None, None, None, ctypes.byref(info)):
         return False
@@ -35,26 +41,23 @@ def _ours(path):
         ctypes.windll.kernel32.LocalFree(info)
 
 
-def _claim():
-    """把数据目录收归管理员，别人不能再读写，里面的东西留着。返回成功没有"""
-    system, admins, inside = '*S-1-5-18', '*S-1-5-32-544', DATA / '*'
-    try:
-        for target, *change in ((DATA, '/setowner', admins), (DATA, '/inheritance:r', '/grant:r', f'{system}:(OI)(CI)F', f'{admins}:(OI)(CI)F'),
-                                (inside, '/setowner', admins, '/t'), (inside, '/reset', '/t')):
-            subprocess.run(['icacls.exe', str(target), *change], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=20)
-    except (OSError, subprocess.TimeoutExpired):
-        return True                     # 设权限的命令被安全软件拦了，只能照常用
-    return _ours(DATA)
-
-
 def prepare():
-    """建数据目录，只允许管理员和系统访问（里面有登录信息，也决定能不能重启电脑）。
-    ProgramData 里谁都能建文件夹，所以已经有了也要看是谁的。指到别处去的、收不回来的，挪开另建一个"""
-    if DATA.exists() and (DATA.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not _ours(DATA) and not _claim()):
-        DATA.rename(DATA.with_name(f'{NAME}-{time.time_ns()}'))
-    if not DATA.exists():
-        DATA.mkdir(parents=True)
-        _claim()
+    """建数据目录：归管理员所有，只有管理员和系统能读写（里面有登录信息，也决定能不能重启电脑）。
+    ProgramData 里谁都能建文件夹，所以已经有了也要看是谁的。不归管理员的挪开，里面的东西不用也不碰"""
+    moved = None
+    if os.path.lexists(DATA):
+        if _ours(DATA):
+            return
+        moved = DATA.rename(DATA.with_name(f'{NAME}-{time.time_ns()}'))
+    security = _Security(ctypes.sizeof(_Security))
+    ctypes.windll.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', 1, ctypes.byref(security, _Security.descriptor.offset), None)
+    if not ctypes.windll.kernel32.CreateDirectoryW(str(DATA), ctypes.byref(security)):
+        error = ctypes.WinError()
+        if not (DATA.exists() and _ours(DATA)):         # 界面和守护同时在建，另一个先建好了也行
+            raise error
+    if moved:
+        log('info', f'原来的数据文件夹不归管理员所有，已改名为 {moved.name}，重新建了一个')
 
 
 def read(name, default=None):

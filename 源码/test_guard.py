@@ -1,5 +1,5 @@
 """恢复流程的测试：假时钟 + 假动作，不会碰真实的网络、UU 和电源。运行：python -m unittest test_guard"""
-import _winapi, ctypes, json, os, random, re, stat, subprocess, tempfile, unittest
+import _winapi, ctypes, json, os, random, re, subprocess, tempfile, unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -415,43 +415,39 @@ class Storage(Case):
         (store.DATA / 'login.json').write_text('"broken"')
         self.assertEqual(store.login(), {})
 
-    def test_folder_made_by_someone_else(self):
-        """ProgramData 里谁都能建文件夹。别人抢先建好的先收归管理员，收不回来才挪开"""
-        data, ran = store.DATA / 'RemoteGuard', []
-        (data / '原来的').mkdir(parents=True)
-        def prepare(*ours, run=lambda a, **k: ran.append(a)):
-            ran.clear()
-            answers = list(ours)
-            with patch.object(store, 'DATA', data), patch.object(subprocess, 'run', run), patch.object(store, '_ours', lambda p: answers.pop(0)):
-                self.prepare()
-            return os.listdir(data), len(ran), len(os.listdir(data.parent))
-        self.assertEqual(prepare(True), (['原来的'], 0, 1))                 # 本来就归管理员，不动
-        self.assertEqual(prepare(False, True), (['原来的'], 4, 1))          # 收回来了，东西都留着
-        def blocked(*_, **__): raise PermissionError
-        self.assertEqual(prepare(False, run=blocked), (['原来的'], 0, 1))   # 安全软件不让改权限，照常用，不能每次打开都换新的
-        self.assertEqual(prepare(False, False, True), ([], 8, 2))           # 收不回来，另建一个；原来的只是挪开，没有删
-
-    def test_folder_pointing_elsewhere(self):
-        data, other = store.DATA / 'RemoteGuard', store.DATA / '别处'
-        other.mkdir()
-        _winapi.CreateJunction(str(other), str(data))
-        with patch.object(store, 'DATA', data), patch.object(subprocess, 'run'):
-            self.prepare()
-        self.assertFalse(data.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-        self.assertTrue(other.exists())
-
     @unittest.skipUnless(ctypes.windll.shell32.IsUserAnAdmin(), '要用管理员身份')
-    def test_permissions_for_real(self):
-        data = store.DATA / 'RemoteGuard'
-        data.mkdir()
-        (data / 'config.json').write_text('{"interval": 300}')
-        with patch.object(store, 'DATA', data):
-            self.assertTrue(store._claim() and store._ours(data))
-            self.assertEqual(store.config()['interval'], 300)
-            self.assertTrue(store.update(interval=600))
-        for path in (data, data / 'config.json'):
-            who = subprocess.run(['icacls.exe', str(path), '/save', str(store.DATA / 'acl'), '/q'], capture_output=True) and (store.DATA / 'acl').read_text('utf-16-le')
-            self.assertEqual(set(re.findall(r';;;([^)]+)\)', who)), {'SY', 'BA'})        # 只剩系统和管理员组
+    def test_data_folder(self):
+        """ProgramData 里谁都能建文件夹。归管理员的接着用；别人建的、指到别处的都挪开，里面的东西不用也不碰"""
+        data, elsewhere = store.DATA / 'RemoteGuard', store.DATA / '别处'
+        def prepare():
+            with patch.object(store, 'DATA', data):
+                self.prepare()
+            return sorted(os.listdir(data))
+        def icacls(*what):
+            self.assertEqual(subprocess.run(['icacls.exe', *map(str, what)], capture_output=True).returncode, 0)
+
+        self.assertEqual(prepare(), [])
+        icacls(data, '/save', store.DATA / 'acl')
+        rights = (store.DATA / 'acl').read_text('utf-16-le')
+        self.assertIn('D:P', rights)                                                    # 不跟着上一级的权限走
+        self.assertEqual(sorted(re.findall(r'\(A;OICI;FA;;;(\w+)\)', rights)), ['BA', 'SY'])
+        self.assertEqual(rights.count('('), 2)                                          # 只有系统和管理员，没有别人
+
+        (data / 'config.json').write_text('{"interval": 600}')
+        self.assertEqual(prepare(), ['config.json'])
+        with patch.object(os.path, 'lexists', lambda path: False):                      # 另一个进程抢先一步建好了
+            self.assertEqual(prepare(), ['config.json'])
+
+        icacls(data, '/setowner', '*S-1-5-32-545')
+        self.assertEqual(prepare(), ['events.jsonl'])                                   # 换了新的，并且记下来
+        aside = next(store.DATA.glob('RemoteGuard-*'))
+        self.assertEqual((aside / 'config.json').read_text(), '{"interval": 600}')      # 原来的只是改名，没有删
+        self.assertIn(aside.name, (data / 'events.jsonl').read_text('utf8'))
+
+        data.rename(store.DATA / '用过的')
+        elsewhere.mkdir()
+        _winapi.CreateJunction(str(elsewhere), str(data))
+        self.assertEqual((prepare(), os.listdir(elsewhere)), (['events.jsonl'], []))
 
     def test_half_written_log_line(self):
         store.log('ok', '一')

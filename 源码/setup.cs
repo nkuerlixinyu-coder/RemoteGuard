@@ -10,6 +10,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -80,8 +81,7 @@ static class Setup
         {
             Directory.CreateDirectory(folder);
             // 守护以系统身份运行这里的程序，所以不能让普通程序改它。Program Files 本来就是这样
-            if (!ours && !folder.StartsWith(Place(Environment.SpecialFolder.ProgramFiles, ""), StringComparison.OrdinalIgnoreCase))
-                Run("icacls.exe", "\"" + folder + "\" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX", 20);
+            if (!folder.StartsWith(Place(Environment.SpecialFolder.ProgramFiles, "") + "\\", StringComparison.OrdinalIgnoreCase)) Quietly(() => Protect(folder));
             Remove(fresh);
             Remove(old);
             Unpack(fresh, report);
@@ -146,6 +146,14 @@ static class Setup
         if (data && !HasGuard()) Remove(Place(Environment.SpecialFolder.CommonApplicationData, Name));     // 别处的绿色版还在守护时，设置要留给它
         Registry.LocalMachine.DeleteSubKeyTree(Key, false);
         report(1, "");
+    }
+
+    /// 文件夹归管理员所有，普通程序只能读。以前单独给过谁的权限也一起换掉
+    static void Protect(string folder)
+    {
+        var rights = new DirectorySecurity();
+        rights.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", AccessControlSections.Owner | AccessControlSections.Access);
+        Directory.SetAccessControl(folder, rights);
     }
 
     static void Unpack(string fresh, Action<double, string> report)
