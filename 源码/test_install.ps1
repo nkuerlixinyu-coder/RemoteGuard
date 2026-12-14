@@ -33,12 +33,16 @@ Check '数据只有管理员和系统能看' (!(Compare-Object $who @('S-1-5-18'
 
 if ($Shot) {
     $window = Start-Process $exe "--name $name" -PassThru
-    Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);'
-    Check '窗口打开' (Wait { [Native.Window]::FindWindow([NullString]::Value, $name) -ne [IntPtr]::Zero } 60)
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, [Out] int[] rect);'
+    function Handle { [Native.Window]::FindWindow([NullString]::Value, $name) }
+    Check '窗口打开' (Wait { (Handle) -ne [IntPtr]::Zero } 60)
     Check '界面加载出来' (Wait { Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' and ParentProcessId=$($window.Id)" } 30)      # 缺 WebView2 时弹的提示也叫这个名字
     Start-Sleep 8; Check '窗口没有自己退出' (!$window.HasExited)
+    $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $r = New-Object int[] 4; $null = [Native.Window]::GetWindowRect((Handle), $r)
+    Check "窗口在屏幕中间（窗口 $r，屏幕 $($area.Width)×$($area.Height)）" ([math]::Abs($r[0] + $r[2] - $area.Left - $area.Right) -lt 40 -and [math]::Abs($r[1] + $r[3] - $area.Top - $area.Bottom) -lt 40)
     try {
-        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $image = New-Object Drawing.Bitmap $area.Width, $area.Height
         [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size); $image.Save($Shot)
     } catch { "没截到图：$_" }

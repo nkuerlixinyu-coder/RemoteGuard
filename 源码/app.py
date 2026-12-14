@@ -1,5 +1,6 @@
 """RemoteGuard 的界面，也负责开关后台守护。守护本身在 guard.py，由计划任务启动，不需要登录 Windows。"""
 import contextlib, ctypes, os, sys, tempfile, threading, time
+from ctypes import wintypes
 from pathlib import Path
 
 import psutil
@@ -313,6 +314,15 @@ def own_window():
     return found[0] if found else None
 
 
+def middle(width, height):
+    """窗口放在屏幕中间，放不下就缩小一点。界面库自己的居中不起作用，小屏幕上会有一截在屏幕外面"""
+    area, scale = wintypes.RECT(), user32.GetDpiForSystem() / 96
+    user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)       # 任务栏以外的地方
+    left, top, right, bottom = (n / scale for n in (area.left, area.top, area.right, area.bottom))
+    width, height = min(width, right - left), min(height, bottom - top)
+    return {'x': int((left + right - width) / 2), 'y': int((top + bottom - height) / 2), 'width': int(width), 'height': int(height)}
+
+
 def open_window():
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.CreateMutexW(None, False, f'Local\\{store.NAME}.Window')
@@ -329,7 +339,7 @@ def open_window():
     import webview
     store.prepare()
     api, dark = Api(), system_dark()
-    window = webview.create_window(TITLE, html=(HERE / 'ui.html').read_text('utf8'), js_api=api, width=900, height=620,
+    window = webview.create_window(TITLE, html=(HERE / 'ui.html').read_text('utf8'), js_api=api, **middle(900, 620),
                                    min_size=(760, 560), background_color=BACK[dark][0])
 
     def shown():

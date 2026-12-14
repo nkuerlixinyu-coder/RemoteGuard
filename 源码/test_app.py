@@ -226,6 +226,16 @@ class Versions(Case):
                 app.unblock()                                               # 没有标记时也不出错
             self.assertEqual([os.path.exists(f'{f}:Zone.Identifier') or f.read_text() for f in files], ['x'] * 4)
 
+    def test_window_is_in_the_middle(self):
+        for screen, dpi, expected in (
+                ((0, 0, 1920, 1040), 96, (510, 210, 900, 620)), ((0, 0, 1366, 728), 96, (233, 54, 900, 620)),
+                ((0, 0, 2560, 1520), 144, (403, 196, 900, 620)),            # 放大到 150%
+                ((60, 0, 1024, 768), 96, (92, 74, 900, 620)),               # 任务栏在左边
+                ((0, 0, 1366, 718), 120, (96, 0, 900, 574))):               # 高度放不下
+            fake = SimpleNamespace(GetDpiForSystem=lambda: dpi, SystemParametersInfoW=lambda a, b, area, c: area._obj.__init__(*screen))
+            with patch.object(app, 'user32', fake):
+                self.assertEqual(tuple(app.middle(900, 620).values()), expected)
+
     def test_webview2(self):
         import winreg
         with patch.object(winreg, 'OpenKey', side_effect=OSError):
