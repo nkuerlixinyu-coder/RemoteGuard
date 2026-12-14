@@ -1,0 +1,78 @@
+name: 打包和测试
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']          # 推送 v2.2.0 这样的标签，测试都通过后自动发布
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  build:
+    name: 打包
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: 跑测试，打包
+        run: python 源码\build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: RemoteGuard
+          path: 打包
+          if-no-files-found: error
+
+  install:
+    name: 在 ${{ matrix.os }} 上装一遍
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: RemoteGuard
+          path: 打包
+      - name: 安装、开守护、开窗口、覆盖安装、卸载
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          源码\test_install.ps1 -Shot "$env:RUNNER_TEMP\window.png"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: window-${{ matrix.os }}
+          path: ${{ runner.temp }}\window.png
+
+  release:
+    name: 发布
+    if: github.ref_type == 'tag'
+    needs: [build, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: RemoteGuard
+      - name: 建立发布页
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            - **`setup.exe`**：安装版，推荐。已经装过的直接运行就是更新，设置和登录都会保留。
+            - **`portable.zip`**：绿色版，完整解压后打开 `RemoteGuard.exe`。
+
+            需要 64 位的 Windows 10（1803 及以后）或 11。程序没有数字签名，Windows 提示“已保护你的电脑”时，点“更多信息”，再点“仍要运行”。
+        run: gh release create "$GITHUB_REF_NAME" RemoteGuard-* --repo "$GITHUB_REPOSITORY" --title "RemoteGuard ${GITHUB_REF_NAME#v}" --notes "$NOTES"
