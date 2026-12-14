@@ -2,10 +2,10 @@
 
 让 Windows 电脑上的 UU 远程一直连得上。断开时自动恢复：先修网络，再重启 UU，还不行才考虑重启电脑（默认关闭）。
 
-<picture>
+<p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/online-dark.png">
   <img src="docs/online-light.png" width="760" alt="主界面：左边是过去 24 小时的表盘，右边是三步恢复和运行记录">
-</picture>
+</picture></p>
 
 适合放在家里、宿舍或实验室，需要随时从外面连回去的电脑。
 
@@ -31,10 +31,10 @@
 
 ## 断开后会怎么做
 
-<picture>
+<p><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/offline-dark.png">
   <img src="docs/offline-light.png" width="760" alt="离线时：正在进行第二步，重启 UU">
-</picture>
+</picture></p>
 
 | 情况 | 处理 |
 | --- | --- |
