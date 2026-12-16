@@ -138,7 +138,7 @@ dialog .row > div { min-width: 0; } dialog .text { flex: none; }
       <li data-key="fix_net"><div class="row"><div><h2>修复网络</h2><small>按原因处理：刷新 DNS、重新获取 IP、重启网卡</small></div><button class="switch" role="switch" aria-label="修复网络"></button></div></li>
       <li data-key="fix_uu"><div class="row"><div><h2>重启 UU</h2><small>不影响正在跑的程序，有人在远程时会先等等</small></div><button class="switch" role="switch" aria-label="重启 UU"></button></div></li>
       <li data-key="reboot"><div class="row"><div><h2>重启电脑</h2><small id="reboot-about"></small></div><button class="switch" role="switch" aria-label="重启电脑"></button></div>
-        <div class="more" id="more"><label>平台显示离线满 <select id="after" aria-label="离线多久后重启电脑"></select> 才重启</label>
+        <div class="more" id="more"><label>断开满 <select id="after" aria-label="断开多久后重启电脑"></select> 就重启，最多 <select id="max" aria-label="一次断开最多重启几次"></select></label>
           <div class="chips" id="chips"><span>这些在忙时不重启</span></div></div></li>
     </ol>
     <div class="log"><h2>记录</h2><ol id="log"></ol></div>
@@ -149,7 +149,7 @@ dialog .row > div { min-width: 0; } dialog .text { flex: none; }
 
 <dialog id="settings" aria-label="设置">
   <header class="row" style="border:0;padding:0"><h1>设置</h1><button class="text" id="close">完成</button></header>
-  <div class="row"><div><h2>TUN 防失联</h2><small>在 Clash Verge 里刚打开 TUN 就断开时，自动把它关掉</small><div class="error" id="tun-error"></div></div><button class="switch" role="switch" id="tun" aria-label="TUN 防失联"></button></div>
+  <div class="row"><div><h2>TUN 防失联</h2><small>开着 TUN 却上不了网时，先重启 Clash 的内核，还不行就关掉 TUN。刚打开就断开的，马上关掉</small><div class="error" id="tun-error"></div></div><button class="switch" role="switch" id="tun" aria-label="TUN 防失联"></button></div>
   <div class="row"><div><h2>UU 登录</h2><small id="account"></small></div><button class="text" id="relogin">重新扫码</button></div>
   <div class="row"><div><h2>运行记录</h2><small>记录和设置都存在本机</small></div><button class="text" id="folder">打开文件夹</button></div>
   <div class="row"><small id="version"></small></div>
@@ -158,7 +158,7 @@ dialog .row > div { min-width: 0; } dialog .text { flex: none; }
 
 <script>
 const $ = id => document.getElementById(id), api = () => window.pywebview.api;
-const INTERVALS = [30, 60, 120, 180, 300, 600, 900, 1800], AFTER = [10, 20, 30, 60, 120];
+const INTERVALS = [30, 60, 120, 180, 300, 600, 900, 1800], AFTER = [10, 20, 30, 60, 120], MAX = [1, 2, 3, 5, 10];
 const pad = n => String(n).padStart(2, '0');
 const put = (el, text) => { if (el.textContent !== text) el.textContent = text; };
 const span = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
@@ -172,7 +172,8 @@ let S = null, painted = '', hurry = 0, gateShown = '';
 function read(S) {
   const s = S.status, now = S.now;
   if (!s) return { word: '…', line: '正在查看' };
-  if (S.guard && s.reboot_at) return { tone: 'bad', word: Math.max(0, Math.round(s.reboot_at - now)), next: '秒后重启电脑', line: '重启 UU 也没能恢复', act: ['取消重启', 'cancel'] };
+  if (S.guard && s.reboot_at) return { tone: 'bad', word: Math.max(0, Math.round(s.reboot_at - now)), next: '秒后重启电脑',
+    line: `${s.kind === 'net' ? '修复网络' : '重启 UU'}也没能恢复，这是第 ${s.reboots} 次重启`, act: ['取消重启', 'cancel'] };
   const idle = !S.guard && { act: ['开启守护', 'on'] };
   if (!s.kind) {
     const last = S.last_session, who = s.session;
@@ -180,12 +181,13 @@ function read(S) {
       : last ? `随时可以连接。上次远程：${last.name}，${when(last.at, now)}` : `已连续在线 ${span(now - s.since)}`;
     return { tone: 'ok', word: '在线', line, ...idle };
   }
-  const rest = Math.ceil(s.wait_until - now), lasted = `已经 ${span(now - s.began)}`, left = s.offline_at + S.cfg.reboot_after * 60 - now;
+  const rest = Math.ceil(s.wait_until - now), lasted = `已经 ${span(now - s.began)}`, left = s.cut_at + S.cfg.reboot_after * 60 - now;
+  const room = S.cfg.reboot && s.cut_at && !s.held && s.reboots !== null;      // 记录读不出来时不会重启
+  const plan = !room ? '' : s.reboots >= S.cfg.reboot_max ? `已经自动重启 ${s.reboots} 次，不再重启，${lasted}` : left > 0 ? `还没恢复的话，${span(left)}后重启电脑` : '';
   const line = !S.guard ? '守护没开，不会自动恢复' : s.kind === 'unknown' ? '查不到平台状态，先不动手' : s.kind === 'missing' ? '请先安装 UU 远程'
-    : s.kind === 'net' ? `${s.net === 'portal' ? '需要重新登录上网认证' : '等网络恢复'}，${lasted}`
+    : s.kind === 'net' ? s.net === 'portal' ? `需要重新登录上网认证，${lasted}` : rest > 0 && s.tries.net ? '正在修复网络' : plan || `等网络恢复，${lasted}`
     : rest > 0 ? s.tries.uu ? '已重启 UU，等它重新上线' : S.cfg.fix_uu ? `先等 UU 自己恢复，${rest} 秒后重启它` : '正在复查'
-    : S.cfg.reboot && s.cloud === 'offline' && !s.locked && left > 0 ? `还没恢复的话，${span(left)}后重启电脑`
-    : s.tries.uu ? `重启过 UU 还没恢复，${lasted}` : lasted;
+    : plan || (s.tries.uu ? `重启过 UU 还没恢复，${lasted}` : lasted);
   return { tone: s.kind === 'net' || s.kind === 'unknown' ? 'net' : 'bad', line, ...idle,
     word: { host: 'UU 停了', offline: '离线', net: s.net === 'portal' ? '网络要登录' : '断网', unknown: '不确定', missing: '没找到 UU' }[s.kind] };
 }
@@ -273,7 +275,7 @@ function render() {
     fact('f-host', ...(s.service === 'missing' ? ['没安装', 'fail'] : s.service === 'stopped' || !s.process ? ['已停止', 'fail'] : ['运行中']));
     fact('f-net', ...({ ok: ['正常'], portal: ['要登录', 'warn'], down: ['断开', 'fail'] }[s.net]));
   }
-  choose($('interval'), c.interval); choose($('after'), c.reboot_after);
+  choose($('interval'), c.interval); choose($('after'), c.reboot_after); choose($('max'), c.reboot_max);
 
   const note = s?.cloud === 'expired' && !S.login.step ? ['UU 登录已失效，现在靠本机连接判断，不够准。', '重新扫码', () => api().login()]
     : s?.cloud === 'gone' ? ['账号里找不到这台电脑，可能换过账号。', '重新扫码', () => api().login()] : null;
@@ -284,7 +286,7 @@ function render() {
   for (const li of document.querySelectorAll('.steps li')) {
     const k = li.dataset.key, on = c[k], live = S.guard && s?.kind && on;
     turn(li.querySelector('.switch'), on); li.classList.toggle('off', !on);
-    const used = live && { fix_net: s.tries.net, fix_uu: s.tries.uu }[k] > 0;
+    const used = live && { fix_net: s.tries.net, fix_uu: s.tries.uu, reboot: s.reboots }[k] > 0;
     const doing = live && (k === 'reboot' ? s.reboot_at > 0 : used && !s.reboot_at && s.wait_until > S.now && (k === 'fix_net') === (s.kind === 'net'));
     li.classList.toggle('used', !!used && !doing); li.classList.toggle('doing', !!doing);
   }
@@ -302,6 +304,7 @@ async function set(key, value) { const problem = await api().set(key, value); aw
 
 $('interval').append(...INTERVALS.map(n => new Option(n < 60 ? `${n} 秒` : `${n / 60} 分钟`, n)));
 $('after').append(...AFTER.map(n => new Option(n < 60 ? `${n} 分钟` : `${n / 60} 小时`, n)));
+$('max').append(...MAX.map(n => new Option(`${n} 次`, n)));
 $('hours').innerHTML = [...Array(24).keys()].map(h => { const a = h * Math.PI / 12, x = r => 130 + r * Math.sin(a), y = r => 130 - r * Math.cos(a);
   return h % 6 ? `<line x1="${x(110)}" y1="${y(110)}" x2="${x(106)}" y2="${y(106)}"/>` : `<text x="${x(103)}" y="${y(103)}">${h}</text>`; }).join('');
 $('dial').onpointermove = e => {
@@ -312,6 +315,7 @@ $('dial').onpointermove = e => {
 $('dial').onpointerleave = () => { aim = null; if (S) render(); };
 $('interval').onchange = e => { set('interval', +e.target.value); e.target.blur(); };
 $('after').onchange = e => { set('reboot_after', +e.target.value); e.target.blur(); };
+$('max').onchange = e => { set('reboot_max', +e.target.value); e.target.blur(); };
 $('check').onclick = () => { hurry = S?.now || 1; $('dial').classList.add('checking'); api().check(); };
 $('guard').onclick = async () => { await api().guard(!S.guard); refresh(); };
 document.querySelectorAll('.steps .switch').forEach(b => b.onclick = () => { const k = b.closest('li').dataset.key; set(k, !S.cfg[k]); });

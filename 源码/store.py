@@ -16,10 +16,11 @@ if os.environ.get('REMOTEGUARD_DATA') and not getattr(sys, 'frozen', False):    
     DATA = Path(os.environ['REMOTEGUARD_DATA'])
 INTERVALS = (30, 60, 120, 180, 300, 600, 900, 1800)
 REBOOT_AFTER = (10, 20, 30, 60, 120)
+REBOOT_MAX = (1, 2, 3, 5, 10)             # 一次断开最多自动重启几次
 DEFAULTS = {
     'target': '', 'name': '', 'interval': 120,
     'fix_net': True, 'fix_uu': True,
-    'reboot': False, 'reboot_after': 30, 'keep': ['python.exe', 'MATLAB.exe'],
+    'reboot': False, 'reboot_after': 30, 'reboot_max': 5, 'keep': ['python.exe', 'MATLAB.exe'],
     'tun': False, 'clash': '',
 }
 
@@ -100,6 +101,8 @@ def config():
         cfg['interval'] = DEFAULTS['interval']
     if cfg['reboot_after'] not in REBOOT_AFTER:
         cfg['reboot_after'] = DEFAULTS['reboot_after']
+    if cfg['reboot_max'] not in REBOOT_MAX:
+        cfg['reboot_max'] = DEFAULTS['reboot_max']
     cfg['keep'] = [n for n in cfg['keep'] if isinstance(n, str) and n.strip()]
     return cfg
 

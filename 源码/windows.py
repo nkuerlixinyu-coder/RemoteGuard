@@ -170,26 +170,90 @@ def adapters():
     return rows if isinstance(rows, list) else [rows]
 
 
-def fix_network():
-    """按原因修，返回 (成功?, 做了什么)。
-    碰得到路由器 → 问题在外面，只刷新 DNS；没有 IP → 重新获取；有 IP 却碰不到路由器、或 Wi-Fi 断着 → 重启这张网卡。
-    用户自己禁用的网卡不动。"""
+def refresh_network():
+    """修网络的第一步：刷新 DNS；网卡连着却没拿到 IP 的，重新获取。返回 (成功?, 做了什么)。
+    有一张网卡碰得到路由器，说明问题在外面，只刷新 DNS。用户自己禁用的网卡不动。"""
     ok, _ = run('ipconfig.exe', '/flushdns')
     done = ['刷新 DNS']
     cards = [c for c in adapters() if not c['off']]
-    if any(c['gate'] for c in cards):
-        return ok, done[0]
-    for card in cards:
-        if card['up'] and not card['ip'] and card['dhcp']:
-            fine, what = run('ipconfig.exe', '/renew', card['name'], timeout=90)[0], '重新获取 IP'
-        elif card['gate'] is False or (card['wifi'] and not any(c['up'] for c in cards)):
-            name = card['name'].replace("'", "''")
-            fine, what = powershell(f"Restart-NetAdapter -Name '{name}' -Confirm:$false", timeout=45)[0], '重启网卡'
-        else:
-            continue
-        ok = ok and fine
-        done.append(f"{what}（{card['name']}）")
+    if not any(c['gate'] for c in cards):
+        for card in cards:
+            if card['up'] and not card['ip'] and card['dhcp']:
+                ok = run('ipconfig.exe', '/renew', card['name'], timeout=90)[0] and ok
+                done.append(f"重新获取 IP（{card['name']}）")
     return ok, '、'.join(done)
+
+
+def restart_cards():
+    """重启网卡：有 IP 却碰不到路由器的；Wi-Fi 断了、又没有别的网卡连着时，重启无线网卡。
+    有一张网卡碰得到路由器，说明问题在外面，什么都不做。返回 (成功?, 做了什么)，什么都没做时是 (True, '')"""
+    cards = [c for c in adapters() if not c['off']]
+    if any(c['gate'] for c in cards):
+        return True, ''
+    ok, done = True, []
+    for card in cards:
+        if card['gate'] is False or (card['wifi'] and not any(c['up'] for c in cards)):
+            name = card['name'].replace("'", "''")
+            ok = powershell(f"Restart-NetAdapter -Name '{name}' -Confirm:$false", timeout=45)[0] and ok
+            done.append(card['name'])
+    return ok, f"重启网卡（{'、'.join(done)}）" if done else ''
+
+
+CLASH = ('verge-mihomo.exe', 'verge-mihomo-alpha.exe')      # Clash Verge 的内核
+
+
+def clash_stuck(device):
+    """Clash 的内核还在、TUN 网卡也开着，却不回话：多半是卡住了"""
+    card = psutil.net_if_stats().get(device)
+    return bool(card and card.isup and processes(*CLASH))
+
+
+def kill_clash():
+    """结束卡住的 Clash 内核。之后要么 Clash Verge 把它重新拉起来，要么等重启电脑，总比一直卡着强"""
+    found = processes(*CLASH)
+    for process in found:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+    return bool(found) and wait(lambda: not any(p.is_running() for p in found), 10)
+
+
+# ---------- 网卡变化，只用来记录 ----------
+
+def cards():
+    """实体网卡 {名字: 是不是无线}。只列名字，比 adapters() 快得多"""
+    ok, text = powershell('Get-NetAdapter -Physical | ForEach-Object { [pscustomobject]@{ name=$_.Name; wifi=($_.NdisPhysicalMedium -eq 9) } }'
+                          ' | ConvertTo-Json -Compress', timeout=30)
+    try:
+        rows = json.loads(text) if ok and text.strip() else []
+    except ValueError:
+        return {}
+    rows = rows if isinstance(rows, list) else [rows]
+    return {r['name']: bool(r.get('wifi')) for r in rows if isinstance(r, dict) and isinstance(r.get('name'), str)}
+
+
+def ssid(card):
+    """这张无线网卡连着哪个 Wi-Fi，读不到返回空字符串"""
+    try:
+        raw = subprocess.run(['netsh.exe', 'wlan', 'show', 'interfaces'], capture_output=True, timeout=10,
+                             creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    try:
+        text = raw.decode('utf8')
+    except UnicodeDecodeError:
+        text = raw.decode('oem', 'replace')     # 中文系统上多半是 GBK
+    names, mine = [], None
+    for line in text.splitlines():
+        key, _, value = (part.strip() for part in line.partition(':'))
+        if value == card:                       # “名称”这一行，各语言的叫法不一样，只认网卡名
+            mine = len(names)
+        elif key == 'SSID':
+            names.append(value)
+    if mine is not None and mine < len(names):
+        return names[mine]
+    return names[0] if len(names) == 1 else ''
 
 
 def restart_uu():
@@ -217,7 +281,7 @@ def restart_uu():
 
 def reboot(seconds):
     """倒计时大于 0 时 Windows 会强制关闭程序，不会被没保存的窗口卡住"""
-    return run('shutdown.exe', '/r', '/t', str(seconds), '/c', 'RemoteGuard：UU 远程持续离线，即将重启电脑')[0]
+    return run('shutdown.exe', '/r', '/t', str(seconds), '/c', 'RemoteGuard：UU 远程一直连不上，即将重启电脑')[0]
 
 
 def cancel_reboot():

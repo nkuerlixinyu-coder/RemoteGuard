@@ -1,9 +1,11 @@
 """判断 UU 能不能连上、连不上时怎么恢复，以及后台守护的主循环。
 
 恢复顺序：修复网络 → 重启 UU → 重启电脑（默认关闭）。每步之后都重新检查，恢复就停。
+修复网络又分几步：刷新 DNS → 重开 Clash 的 TUN（内核卡住就结束它）→ 重启网卡 → 关掉 TUN。
+断网或平台说离线满设定的时间，就重启电脑；重启次数记在本机，一次断开最多重启设定的次数。
 拿不准的时候一律不动手。
 """
-import ctypes, math, os, threading, time
+import collections, ctypes, math, os, threading, time
 from dataclasses import asdict, dataclass
 from types import SimpleNamespace
 
@@ -11,11 +13,13 @@ import psutil
 
 import store, tun, uu, windows
 
-VERSION = '2.2.0'
+VERSION = '2.3.0'
 CONFIRM = {'net': 15, 'offline': 30, 'host': 90}    # 异常持续这么多秒才动手。UU 停了可能是它在自己更新，多等一会儿
 RETRY = 600                                         # 同一种修复至少隔 10 分钟，试过 3 次后放慢到每小时一次
+SETTLE = 30                                         # 修网络的每一步做完，等这么久再看有没有用
+CARDS = 2                                           # 一次断网最多重启两次网卡，重启多了网络反而更乱
 COUNTDOWN = 60                                      # 重启电脑前的倒计时
-REBOOT_GAP = 6 * 3600                               # 两次重启电脑至少隔 6 小时
+CALM = 3600                                         # 恢复后稳定这么久，自动重启的次数清零
 
 
 @dataclass
@@ -69,6 +73,11 @@ def judge(s):
     return 'ok' if s.link else 'unknown'        # 平台查不到时，用本机的长连接判断
 
 
+def cut(s):
+    """确定连不上：断网，或者网是好的、平台明确说离线。只有这两种情况会重启电脑"""
+    return s.net == 'down' or (s.net == 'ok' and s.cloud == 'offline')
+
+
 def describe(kind, s):
     return {
         'host': 'UU 服务停了' if s.service == 'stopped' else 'UU 的被控进程不见了',
@@ -97,15 +106,19 @@ class Engine:
         self.act, self.log, self.clock = act, log, clock
         self.kind = None            # 当前的异常，None 为正常
         self.began = 0              # 这次异常从什么时候开始
-        self.offline_at = 0         # 平台从什么时候起明确说离线
+        self.cut_at = 0             # 从什么时候起确定连不上（断网，或网好着平台却说离线），重启电脑按这个算
         self.act_at = 0             # 在这之前先等着复查
         self.quiet_until = 0        # 在这之前只看不动手（刚开机、网刚恢复）
         self.last = {'net': -math.inf, 'uu': -math.inf}
-        self.tries = {'net': 0, 'uu': 0}        # 这次异常里各修过几次
+        self.tries = {'net': 0, 'uu': 0}        # 这次异常里各修过几轮
+        self.steps = []             # 这一轮修网络还剩哪几步
+        self.cards = 0              # 这次断网重启过几次网卡
         self.fixed = ''             # 刚做完哪种修复，等着看有没有用
-        self.good = 0
+        self.good = 0               # 连着几次检查都正常
+        self.fine_at = 0            # 这次恢复正常是从什么时候开始的
+        self.calm = False           # 已经稳定够久，重启次数清零过了
         self.reboot_at = 0
-        self.lock_before = None
+        self.record_before = None   # 发出重启前的记录，取消时还原
         self.said = set()
         self.tun_on, self.tun_until = None, 0
 
@@ -115,15 +128,15 @@ class Engine:
         self._watch_tun(s.tun, now)
         if kind == 'ok':
             return self._fine(cfg, now)
-        self.good = 0
+        self.good, self.calm = 0, False
         if kind != self.kind:
             self._enter(kind, now)
         if not (self.fixed and now < self.act_at):      # 刚修完，连接还在恢复，先不下结论
             self._once(describe(kind, s), 'info' if kind == 'unknown' else 'bad')
-        if s.net != 'ok':
-            self.offline_at = 0
-        elif s.cloud == 'offline':
-            self.offline_at = self.offline_at or now
+        if cut(s):
+            self.cut_at = self.cut_at or now
+        elif s.net == 'portal':
+            self.cut_at = 0
         if self.reboot_at:
             return self._countdown(s, cfg, now)
         soon = min(cfg['interval'], 60)
@@ -132,23 +145,21 @@ class Engine:
         pause = max(self.act_at, self.quiet_until) - now
         if pause > 0:
             return min(soon, 15, max(1, math.ceil(pause)))      # 等待时看勤一点，恢复了马上知道
-        if self.fixed:
-            self.log('bad', f"{self.fixed}{' ' if self.fixed[-1].isascii() else ''}后还是没有恢复")
-            self.fixed = ''
-        if s.tun and now < self.tun_until and kind != 'host':
+        if cfg['tun'] and s.tun and now < self.tun_until and kind != 'host':
             self.tun_until = 0
             done = self.act.tun_off()
             self.log('act', '刚开启的 TUN 让电脑断开了，已自动关闭它' if done else '刚开启的 TUN 让电脑断开了，但没能关闭它')
             return self._settle(15, '关闭 TUN' if done else '')
         if kind == 'net':
             return self._fix_net(s, cfg, now)
+        self._still('没有恢复')
         return self._fix_uu(s, cfg, now, soon)
 
     def woke(self):
         """电脑刚睡醒：睡着的时间不算离线，先给网络和 UU 两分钟恢复"""
         now = self.clock()
-        self.cancel('电脑刚睡醒', undo=True)
-        self.began, self.offline_at, self.quiet_until = now, 0, max(self.quiet_until, now + 120)
+        self.cancel('电脑刚睡醒')
+        self.began, self.cut_at, self.quiet_until = now, 0, max(self.quiet_until, now + 120)
 
     # ---------- 状态变化 ----------
 
@@ -156,9 +167,9 @@ class Engine:
         if self.kind == 'net':                  # 网刚恢复，先给 UU 两分钟自己连回来
             self.quiet_until = max(self.quiet_until, now + 120)
         if self.kind in (None, 'unknown', 'missing'):
-            self.began, self.tries = now, {'net': 0, 'uu': 0}
+            self.began, self.tries, self.cards = now, {'net': 0, 'uu': 0}, 0
             self.said.clear()
-        self.kind = kind
+        self.kind, self.steps = kind, []
         if kind == 'offline' and self.fixed == '重启 UU' and now < self.act_at:
             return                              # UU 刚启动，平台还没更新，接着等
         self.fixed, self.act_at = '', now + CONFIRM.get(kind, 0)
@@ -168,10 +179,15 @@ class Engine:
             self.cancel('已恢复在线')
         if self.kind in CONFIRM:
             self.log('ok', f'已恢复在线，中断了 {span(now - self.began)}')
-        self.kind, self.offline_at, self.fixed = None, 0, ''
+        self.kind, self.cut_at, self.fixed, self.steps = None, 0, '', []
+        if not self.good:
+            self.fine_at = now
         self.good += 1
         if self.good == 2:
-            self._unlatch()
+            self._forget()                      # 这次断开结束了，取消过重启也不再算数
+        if not self.calm and now - self.fine_at >= CALM:
+            self.calm = True
+            self._forget(count=True)
         return min(cfg['interval'], 15) if now < self.tun_until else cfg['interval']
 
     def _watch_tun(self, on, now):
@@ -187,6 +203,12 @@ class Engine:
         self.act_at, self.fixed = self.clock() + seconds, what
         return min(seconds, 15)
 
+    def _still(self, how):
+        """刚才的修复等够了时间还是没用，记一笔"""
+        if self.fixed:
+            self.log('bad', f"{self.fixed}{' ' if self.fixed[-1].isascii() else ''}后还是{how}")
+            self.fixed = ''
+
     def _once(self, text, level='info'):
         """同一句话在一次异常里只记一遍"""
         if text not in self.said:
@@ -201,15 +223,62 @@ class Engine:
         self.last[name] = now
         return True
 
-    # ---------- 三步恢复 ----------
+    # ---------- 修网络：一轮分几步，每步之后等一会儿再看，好了就停 ----------
+
+    @staticmethod
+    def _plan(cfg):
+        return [name for name, on in (('dns', cfg['fix_net']), ('clash', cfg['tun']), ('card', cfg['fix_net']), ('tun', cfg['tun'])) if on]
 
     def _fix_net(self, s, cfg, now):
-        if s.net == 'down' and cfg['fix_net'] and self._due('net', now):
-            ok, what = self.act.fix_network()
-            self.last['net'] = self.clock()
-            self.log('act', f'修复网络：{what}' + ('' if ok else '。没有完全成功'))
-            return self._settle(20, '修复网络')
-        return min(cfg['interval'], 30)
+        if s.net == 'down':
+            plan = self._plan(cfg)
+            self.steps = [name for name in self.steps if name in plan]     # 中途关掉了哪个开关，那几步就不做了
+            if plan and not self.steps and self._due('net', now):
+                self.steps = plan
+            while self.steps:
+                wait = getattr(self, '_net_' + self.steps.pop(0))(s)
+                if wait:
+                    return wait
+        else:
+            self.steps = []                     # 要登录认证的网络修不了，等人处理
+        self._still('上不了网')
+        soon = min(cfg['interval'], 30)
+        return self._fix_pc(s, cfg, now, soon) if s.net == 'down' else soon
+
+    def _net_dns(self, s):
+        ok, what = self.act.refresh_network()
+        self.log('act', f'修复网络：{what}' + ('' if ok else '。没有完全成功'))
+        return self._settle(SETTLE, '修复网络')
+
+    def _net_clash(self, s):
+        if s.tun:                               # Clash 还回话：TUN 关掉再打开，让它重新找出口网卡、重建路由
+            done = self.act.tun_restart()
+            self.log('act' if done else 'bad', '修复网络：把 Clash 的 TUN 关掉又重新打开了' if done else '修复网络：Clash 的 TUN 关掉后没能重新打开')
+            return self._settle(SETTLE, '修复网络')
+        if s.tun is None and self.act.clash_stuck():    # 内核和 TUN 网卡都在，就是不回话
+            done = self.act.kill_clash()
+            self.log('act' if done else 'bad', '修复网络：Clash 的内核没有响应，已强制结束它' if done else '修复网络：Clash 的内核没有响应，也没能结束它')
+            return self._settle(SETTLE, '修复网络')
+        return 0
+
+    def _net_card(self, s):
+        if self.cards >= CARDS:
+            return 0
+        ok, what = self.act.restart_cards()
+        if not what:                            # 碰得到路由器，问题在外面
+            return 0
+        self.cards += 1
+        self.log('act', f'修复网络：{what}' + ('' if ok else '。没有完全成功'))
+        return self._settle(SETTLE, '修复网络')
+
+    def _net_tun(self, s):
+        if not s.tun:
+            return 0
+        done = self.act.tun_off()
+        self.log('act' if done else 'bad', '修复网络：已关闭 Clash 的 TUN，电脑先直接上网' if done else '修复网络：想关闭 Clash 的 TUN，但没有成功')
+        return self._settle(SETTLE, '修复网络')
+
+    # ---------- 重启 UU、重启电脑 ----------
 
     def _fix_uu(self, s, cfg, now, soon):
         if s.updating and now - self.began < 900:
@@ -226,20 +295,32 @@ class Engine:
         return self._fix_pc(s, cfg, now, soon)
 
     def _fix_pc(self, s, cfg, now, soon):
-        # 只有平台明确说离线、网络正常、重启 UU 也没用，并且持续够久，才轮到重启电脑
-        if not cfg['reboot'] or s.cloud != 'offline' or s.net != 'ok' or (cfg['fix_uu'] and not self.tries['uu']):
+        """确定连不上满设定的时间，就重启电脑。网是好的要先重启过 UU，断网要先修过一轮网络。
+        每次重启都先记在本机，重启后接着数；一次断开最多重启 reboot_max 次"""
+        if not cfg['reboot'] or not cut(s) or not self.cut_at:
             return soon
-        if now - self.offline_at < cfg['reboot_after'] * 60:
+        if s.net == 'ok' and cfg['fix_uu'] and not self.tries['uu']:
             return soon
-        if self._locked():
-            self._once('之前重启过或取消过，先不再重启电脑')
+        if s.net == 'down' and self._plan(cfg) and not self.tries['net']:
+            return soon
+        if now - self.cut_at < cfg['reboot_after'] * 60:
+            return soon
+        record = self._record()
+        if record is None:
+            self._once('重启记录读不出来，为防止反复重启，先不重启电脑')
+            return soon
+        if record['held']:
+            self._once('这次断开时取消过重启，先不再重启电脑')
+            return soon
+        if record['count'] >= cfg['reboot_max']:
+            self._once(f"已经自动重启了 {record['count']} 次，不再重启电脑")
             return soon
         name = self.act.busy(cfg['keep'])
         if name:
             self._once(f'{name} 正在运行，先不重启电脑')
             return soon
-        self.lock_before = store.read('reboot.json')
-        if not store.write('reboot.json', {'t': time.time(), 'latched': True}):
+        self.record_before, count = record, record['count'] + 1
+        if not store.write('reboot.json', {'count': count, 't': time.time(), 'held': False}):
             self._once('存不下重启记录，为防止反复重启，先不重启电脑')
             return soon
         if not self.act.reboot(COUNTDOWN):
@@ -247,68 +328,144 @@ class Engine:
             self._undo()
             return soon
         self.reboot_at = self.clock() + COUNTDOWN
-        self.log('act', f'一直没有恢复，{COUNTDOWN} 秒后重启电脑')
+        self.log('act', f"{'断网' if s.net == 'down' else '离线'} {span(now - self.cut_at)}还没恢复，{COUNTDOWN} 秒后重启电脑"
+                        f"（第 {count} 次，最多 {cfg['reboot_max']} 次）")
         return 5
 
     def _countdown(self, s, cfg, now):
         if now > self.reboot_at + 180:
             self.reboot_at = 0
-            self.log('bad', '电脑没有按计划重启，不再尝试')
-            return 60
+            self.cut_at = now                   # 从现在重新计时，到时候还没恢复再试，这次也算一次
+            self.log('bad', '电脑没有按计划重启')
+            return min(cfg['interval'], 60)
         if not cfg['reboot']:
             self.cancel('重启开关已关闭')
-        elif judge(s) not in ('host', 'offline') or s.net != 'ok':
-            self.cancel('情况有变化', undo=True)
+        elif not cut(s):
+            self.cancel('情况有变化')
         else:
             name = self.act.busy(cfg['keep'])
             if name:
-                self.cancel(f'{name} 正在运行', undo=True)
+                self.cancel(f'{name} 正在运行')
         return 5
 
-    def cancel(self, reason, undo=False):
-        """取消倒计时。undo=False 时，这次离线期间不会再重启电脑"""
+    def cancel(self, reason, hold=False):
+        """取消倒计时，这次不算一次重启。hold=True（手动取消）时，这次断开期间不再重启电脑"""
         if not self.reboot_at:
             return
         self.act.cancel_reboot()
         self.reboot_at = 0
-        if undo:
-            self._undo()
+        self._undo(hold)
         self.log('info', f'已取消重启电脑：{reason}')
 
-    # ---------- 防循环重启 ----------
+    # ---------- 重启记录：防止反复重启 ----------
 
-    def _undo(self):
-        store.write('reboot.json', self.lock_before or {'t': 0, 'latched': False})
-
-    def _locked(self):
+    def _record(self):
+        """{'count': 这次断开自动重启了几次, 't': 最近一次的时间, 'held': 这次断开取消过}。
+        没有记录算 0 次；记录坏了返回 None，按不能重启处理"""
         if not (store.DATA / 'reboot.json').exists():
-            return False
-        try:
-            lock = store.read('reboot.json')
-            return lock['latched'] or time.time() - lock['t'] < REBOOT_GAP
-        except (KeyError, TypeError):
-            return True                         # 记录坏了，按重启过处理
+            return {'count': 0, 't': 0, 'held': False}
+        record = store.read('reboot.json', {})
+        if 'count' not in record and 'latched' in record:          # 2.2 及以前的格式
+            record = {'count': int(record['latched'] is True), 't': record.get('t', 0), 'held': False}
+        if type(record.get('count')) is int and type(record.get('held')) is bool and type(record.get('t')) in (int, float):
+            return record
+        return None
 
-    def _unlatch(self):
-        lock = store.read('reboot.json')
-        if isinstance(lock, dict) and lock.get('latched'):
-            store.write('reboot.json', {**lock, 'latched': False})
+    def _undo(self, held=False):
+        """重启没有发生：次数还原。held 表示这次断开期间不再重启"""
+        store.write('reboot.json', {**(self.record_before or {'count': 0, 't': 0}), 'held': held})
+
+    def _forget(self, count=False):
+        """恢复了：取消过重启不再算数。count=True 时（已经稳定一小时）次数也清零，记录坏了也换成新的"""
+        if not (store.DATA / 'reboot.json').exists():
+            return
+        record = self._record()
+        if record is None:
+            if count:
+                store.write('reboot.json', {'count': 0, 't': 0, 'held': False})
+        elif count and record['count']:
+            self.log('info', f'已经稳定 {span(CALM)}，自动重启的次数重新算')
+            store.write('reboot.json', {**record, 'count': 0, 'held': False})
+        elif record['held']:
+            store.write('reboot.json', {**record, 'held': False})
 
     def view(self):
         """给界面看的进度，时间换算成时间戳"""
         shift = time.time() - self.clock()
         at = lambda t: round(t + shift) if t and math.isfinite(t) else 0
+        record = self._record()
         return {'kind': self.kind, 'began': at(self.began) if self.kind else 0, 'tries': self.tries if self.kind else {'net': 0, 'uu': 0},
-                'wait_until': at(max(self.act_at, self.quiet_until)), 'offline_at': at(self.offline_at),
-                'reboot_at': at(self.reboot_at), 'locked': self._locked()}
+                'wait_until': at(max(self.act_at, self.quiet_until)), 'cut_at': at(self.cut_at), 'reboot_at': at(self.reboot_at),
+                'reboots': record and record['count'], 'held': bool(record and record['held'])}
 
 
 # ---------- 后台守护 ----------
 
 def real_actions():
+    clash = lambda: store.config()['clash']
     return SimpleNamespace(
-        fix_network=windows.fix_network, restart_uu=windows.restart_uu, streaming=windows.streaming, busy=windows.busy,
-        reboot=windows.reboot, cancel_reboot=windows.cancel_reboot, tun_off=lambda: tun.turn_off(store.config()['clash']))
+        refresh_network=windows.refresh_network, restart_cards=windows.restart_cards, restart_uu=windows.restart_uu,
+        streaming=windows.streaming, busy=windows.busy, reboot=windows.reboot, cancel_reboot=windows.cancel_reboot,
+        tun_off=lambda: tun.turn_off(clash()), tun_restart=lambda: tun.restart(clash()),
+        clash_stuck=lambda: windows.clash_stuck(tun.device(clash())), kill_clash=windows.kill_clash)
+
+
+class Watch:
+    """网卡一有变化就记一笔：有线断开、Wi-Fi 连上了哪个网络。查断网原因时不用再翻系统日志"""
+
+    def __init__(self, log, clock=time.monotonic):
+        self.log, self.clock = log, clock
+        self.cards, self.listed = {}, -math.inf     # 实体网卡 {名字: 是不是无线}，每小时重新列一次
+        self.last = None
+        self.said = collections.deque()             # 最近 10 分钟记过的时间，记太多就先停
+        self.muted = False
+
+    def check(self):
+        now = self.clock()
+        if now - self.listed > 3600:
+            self.cards, self.listed = windows.cards(), now
+        stats = psutil.net_if_stats()
+        seen = {name: stats[name].isup for name in self.cards if name in stats}
+        if self.last is not None:
+            for name, up in seen.items():
+                if name in self.last and up != self.last[name]:
+                    self._say(name, up, now)
+        self.last = seen
+
+    def _say(self, name, up, now):
+        while self.said and now - self.said[0] > 600:
+            self.said.popleft()
+        if len(self.said) >= 8:
+            if not self.muted:
+                self.muted = True
+                self.log('info', '网卡状态变化太频繁，先不逐条记录')
+            return
+        self.said.append(now)
+        self.muted = False
+        if self.cards[name]:
+            wifi = windows.ssid(name) if up else ''
+            text = f'Wi-Fi 连上了「{wifi}」' if wifi else 'Wi-Fi 连上了' if up else 'Wi-Fi 断开了'
+        else:
+            text = '有线网连上了' if up else '有线网断开了'
+        self.log('info', f'{text}（{name}）')
+
+    def run(self):
+        """地址表一变就看一眼，平时每 30 秒也看一眼"""
+        changed = threading.Event()
+
+        def notify():
+            while not ctypes.windll.iphlpapi.NotifyAddrChange(None, None):     # 出错就只靠每 30 秒看一眼
+                changed.set()
+
+        threading.Thread(target=notify, daemon=True).start()
+        while True:
+            try:
+                self.check()
+            except Exception:
+                pass                            # 只是记录，出错也不能影响守护
+            changed.wait(30)
+            changed.clear()
+            time.sleep(1)                       # 变化往往是一连串，等它稳定再看
 
 
 class Recorder:
@@ -369,10 +526,17 @@ def daemon():
         return
     store.prepare()
     engine = Engine(real_actions(), store.log)
-    engine.quiet_until = time.monotonic() + max(0, psutil.boot_time() + 180 - time.time())      # 刚开机，等 UU 自己启动
-    store.log('info', '电脑已开机，守护开始工作' if time.time() - psutil.boot_time() < 300 else '守护开始工作')
+    booted = psutil.boot_time()
+    engine.quiet_until = time.monotonic() + max(0, booted + 180 - time.time())      # 刚开机，等 UU 自己启动
+    record = store.read('reboot.json', {})
+    if (type(record.get('count')) is int and record['count'] > 0 and type(record.get('t')) in (int, float)
+            and 0 < booted - record['t'] < 600 and time.time() - booted < 900):     # 守护在开机后自己又重启的，不算
+        store.log('info', f"自动重启完成（第 {record['count']} 次），守护开始工作")
+    else:
+        store.log('info', '电脑已开机，守护开始工作' if time.time() - booted < 300 else '守护开始工作')
     recorder, alive = Recorder(), [time.monotonic()]
     threading.Thread(target=_self_check, args=(alive,), daemon=True).start()
+    threading.Thread(target=Watch(store.log).run, daemon=True).start()
     due = tun_due = 0
     cfg = stamp = trouble = None
     naps = asleep()
@@ -396,7 +560,7 @@ def daemon():
             if order == 'quit':                 # 要关掉或换新版本。手上的修复做完才会走到这里，不会把 UU 停在半路
                 return
             if order == 'cancel':
-                engine.cancel('手动取消')
+                engine.cancel('手动取消', hold=True)
             try:
                 changed = (store.DATA / 'config.json').stat().st_mtime_ns
             except OSError:

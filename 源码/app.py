@@ -141,7 +141,7 @@ class Api:
 
     def set(self, key, value):
         """改一项设置，返回出错说明；空字符串表示成功"""
-        if key not in ('interval', 'fix_net', 'fix_uu', 'reboot', 'reboot_after', 'keep', 'tun'):
+        if key not in ('interval', 'fix_net', 'fix_uu', 'reboot', 'reboot_after', 'reboot_max', 'keep', 'tun'):
             return '不认识的设置'
         changes = {key: value}
         if key == 'tun' and value:
