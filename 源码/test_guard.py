@@ -518,7 +518,7 @@ class Repair(unittest.TestCase):
     def test_wifi_name(self):
         text = '\r\n系统上有 1 个接口:\r\n\r\n    名称                   : WLAN 4\r\n    状态                   : 已连接\r\n    SSID                   : 实验室\r\n    AP BSSID               : 14:75:5b:a8:e8:41\r\n'
         for raw in (text.encode('utf8'), text.encode('gbk')):              # 系统设置不同，netsh 输出的编码也不同
-            with patch.object(windows.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout=raw)):
+            with patch.object(windows.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout=raw)), patch.object(windows, 'OEM', 'gbk'):   # 当成中文系统，跑测试的可能是英文系统
                 self.assertEqual(windows.ssid('WLAN 4'), '实验室')
         with patch.object(windows.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout='    名称 : WLAN 4\r\n    状态 : 已断开连接\r\n'.encode('utf8'))):
             self.assertEqual(windows.ssid('WLAN 4'), '')

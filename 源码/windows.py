@@ -200,6 +200,7 @@ def restart_cards():
 
 
 CLASH = ('verge-mihomo.exe', 'verge-mihomo-alpha.exe')      # Clash Verge 的内核
+OEM = 'oem'                     # 控制台代码页：中文系统上是 GBK，英文系统上是 437
 
 
 def clash_stuck(device):
@@ -243,7 +244,7 @@ def ssid(card):
     try:
         text = raw.decode('utf8')
     except UnicodeDecodeError:
-        text = raw.decode('oem', 'replace')     # 中文系统上多半是 GBK
+        text = raw.decode(OEM, 'replace')
     names, mine = [], None
     for line in text.splitlines():
         key, _, value = (part.strip() for part in line.partition(':'))
